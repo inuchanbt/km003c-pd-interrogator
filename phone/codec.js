@@ -237,8 +237,8 @@
   }
   function formatPDO(p,t=japanese) {
     if(p.kind==='fixed')return `${p.index}: ${p.voltage_mv/1000} V / ${p.current_ma/1000} A`;
-    if(p.kind==='battery')return `${p.index}: Battery ${p.min_mv/1000}–${p.max_mv/1000} V / ${t('max','最大')} ${p.max_power_mw/1000} W`;
-    if(p.kind==='variable')return `${p.index}: Variable ${p.min_mv/1000}–${p.max_mv/1000} V / ${t('max','最大')} ${p.current_ma/1000} A`;
+    if(p.kind==='battery')return `${p.index}: ${t('Battery','Battery')} ${p.min_mv/1000}–${p.max_mv/1000} V / ${t('max','最大')} ${p.max_power_mw/1000} W`;
+    if(p.kind==='variable')return `${p.index}: ${t('Variable','Variable')} ${p.min_mv/1000}–${p.max_mv/1000} V / ${t('max','最大')} ${p.current_ma/1000} A`;
     if(p.kind==='pps')return `${p.index}: PPS ${p.min_mv/1000}–${p.max_mv/1000} V / ${p.current_ma/1000} A`;
     if(p.kind==='spr_avs'){
       const current=ma=>ma?`${ma/1000} A`:t('Unsupported (0 A)','非対応（0 A）');
@@ -246,7 +246,7 @@
     }
     if(p.kind==='epr_avs'){
       const max=p.max_mv/1000;
-      const equivalent=p.max_mv>0?`\n  ${t(`PDP equivalent at ${max} V`,`${max} V時のPDP換算`)}: ${Number((p.pdp_w*1000/p.max_mv).toFixed(3))} A`:'';
+      const equivalent=p.max_mv>0?`\n  ${t('PDP equivalent at {voltage} V','{voltage} V時のPDP換算').replace('{voltage}',max)}: ${Number((p.pdp_w*1000/p.max_mv).toFixed(3))} A`:'';
       return `${p.index}: EPR AVS ${p.min_mv/1000}–${p.max_mv/1000} V / ${p.pdp_w} W MAX${equivalent}`;
     }
     const label=p.kind==='reserved'?t('Reserved slot','予約スロット'):t('Unknown PDO','不明なPDO');

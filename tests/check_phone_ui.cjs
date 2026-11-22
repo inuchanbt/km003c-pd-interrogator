@@ -8,7 +8,7 @@ const KPD = require('../phone/codec.js');
 const KPDStore = require('../phone/store.js');
 require('../phone/samples.js');
 
-const app = readFileSync(join(__dirname, '../phone/app.js'), 'utf8');
+const app = ['i18n.js', 'app.js'].map(name => readFileSync(join(__dirname, '../phone', name), 'utf8')).join('\n');
 const oldPages = readFileSync(join(__dirname, 'fixtures/stock-probe-06-pages.txt'), 'utf8').trim().split(/\r?\n/);
 const oldPage = KPD.parsePage(oldPages[1]);
 const measurements = JSON.parse(readFileSync(0, 'utf8'));
@@ -25,9 +25,10 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren() { this.children = []; }
   scrollIntoView() {}
+  setAttribute(name, value) { this[name] = value; }
 }
 
-function importer(storage) {
+function importer(storage, {path = '/', languages = []} = {}) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -45,15 +46,21 @@ function importer(storage) {
       return node;
     },
   };
-  const window = {localStorage: storage, location: {hash: ''}, addEventListener() {}};
+  const window = {
+    localStorage: storage, location: new URL(path, 'https://example.test/'), addEventListener() {},
+    history: {replaceState(_state, _title, url) { window.location = new URL(url, window.location); }},
+  };
   const navigator = {
+    languages,
     canShare: ({files}) => files.length === 1 && files[0].type === 'application/json',
     async share({files}) { shared = files[0]; },
   };
-  const URL = {createObjectURL(file) { download = file; return 'blob:download'; }};
-  runInNewContext(app, {document, window, navigator, URL, KPD, KPDStore, KPDSamples, File, setTimeout() {}});
+  class TestURL extends URL {
+    static createObjectURL(file) { download = file; return 'blob:download'; }
+  }
+  runInNewContext(app, {document, window, navigator, URL: TestURL, URLSearchParams, KPD, KPDStore, KPDSamples, File, setTimeout() {}});
   return {
-    element,
+    element, window, document,
     select(id, value) { element(id).value = value; element(id).onchange(); },
     import(pages) { element('pages').value = pages.join('\n'); element('add').onclick(); },
     async exported() {
@@ -84,9 +91,10 @@ test('demo downloads and shares keep their provenance across languages and never
   for (const [type, pages] of Object.entries(KPDSamples)) {
     const expected = {...KPD.assemble(pages).snapshot, demo: true, synthetic: true, sample_type: type};
     ui.select('sample', type);
-    for (const [lang, notice] of [['ja', /デモ用の架空データ/], ['en', /demo uses synthetic data/]]) {
+    for (const [lang, notice, badge] of [['ja', /デモ用の架空データ/, 'DEMO'], ['en', /demo uses synthetic data/, 'DEMO'],
+      ['zh-CN', /模拟数据/, '示例'], ['zh-TW', /模擬資料/, '範例']]) {
       ui.select('language', lang);
-      assert.equal(ui.element('badges').children.filter(badge => badge.textContent === 'DEMO').length, 1);
+      assert.equal(ui.element('badges').children.filter(node => node.textContent === badge).length, 1);
       assert.match(ui.element('notice').textContent, notice);
       assert.deepEqual(await ui.exported(), expected);
       assert.equal(storage.getItem(KPDStore.STORAGE_KEY), original);
@@ -109,6 +117,39 @@ test('demo downloads and shares keep their provenance across languages and never
   assert.equal(storage.getItem(KPDStore.STORAGE_KEY), finished);
   reopened.select('history', oldPage.key);
   assert.deepEqual(await reopened.exported(), expected);
+});
+
+test('entry language honors the link, saved choice and ordered browser languages', () => {
+  const stored = new Map();
+  const storage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
+  for (const [languages, expected] of [
+    [['fr', 'zh-HK', 'en'], 'zh-TW'], [['zh-MO'], 'zh-TW'], [['zh-Hant-CN'], 'zh-TW'],
+    [['zh-Hans-TW'], 'zh-CN'], [['zh-SG'], 'zh-CN'], [['zh'], 'zh-CN'],
+    [['ja-JP'], 'ja'], [['en-GB', 'ja'], 'en'], [['fr'], 'en'],
+  ]) {
+    assert.equal(importer(storage, {path: '/?lang=invalid', languages}).document.documentElement.lang, expected);
+  }
+  const denied = {getItem() { throw Error(); }, setItem() { throw Error(); }};
+  const partial = '/' + '?lang=zh-Hant&source=lab#' + oldPage.text;
+  const ui = importer(denied, {path: partial, languages: ['en']});
+  assert.equal(ui.element('language').value, 'zh-TW');
+  assert.equal(ui.element('counter').textContent, '1 / 5 頁');
+  ui.select('language', 'zh-CN');
+  assert.equal(ui.window.location.searchParams.get('source'), 'lab');
+  assert.equal(ui.window.location.searchParams.get('lang'), 'zh-CN');
+  assert.equal(ui.window.location.hash, '#' + oldPage.text);
+  assert.equal(ui.element('counter').textContent, '1 / 5 页');
+
+  importer(storage).select('language', 'ja');
+  assert.equal(importer(storage, {languages: ['zh-CN']}).element('language').value, 'ja');
+  const linked = importer(storage, {path: partial, languages: ['en']});
+  assert.equal(linked.element('language').value, 'zh-TW');
+  assert.equal(linked.window.location.hash, '');
+  assert.equal(linked.window.location.searchParams.get('lang'), 'zh-Hant');
+  linked.import(['invalid']);
+  assert.match(linked.element('error').textContent, /文字不符合支援的 KPD1 格式/);
+  linked.select('language', 'zh-CN');
+  assert.match(linked.element('error').textContent, /文本不符合支持的 KPD1 格式/);
 });
 
 test('an imported legacy demo is marked synthetic by its KPD1 origin', async () => {

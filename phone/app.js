@@ -4,9 +4,11 @@ let browserStorage=null;try{browserStorage=window.localStorage;}catch{/* In-page
 const transfers=new KPDStore.Store(browserStorage);
 let snapshot=null,stream=null,scanFrame=null,sample=null,lastError=null;
 const languageKey='km003c-pd-interrogator:language';
-let language='en';
-try{if(browserStorage?.getItem(languageKey)==='ja')language='ja';}catch{/* English remains available. */}
-const t=(en,ja)=>language==='ja'?ja:en;
+let savedLanguage;
+try{savedLanguage=browserStorage?.getItem(languageKey);}catch{/* Use the URL and browser preferences. */}
+let language=KPDLanguage.resolve(new URLSearchParams(window.location.search).get('lang'),savedLanguage,
+  [...(navigator.languages||[]),navigator.language]);
+const t=(en,ja)=>KPDLanguage.translate(language,en,ja);
 const localError=KPD.localizedError;
 const names={spr_pdos:['SPR PDO','SPR PDO'],epr_pdos:['EPR PDO','EPR PDO'],revision:['PD revision','PDリビジョン'],
   source_cap_ext:['Source identification','電源の識別情報'],source_info:['Source PDP','電源のPDP情報'],source_status:['Source status','電源ステータス'],
@@ -23,11 +25,17 @@ function applyLanguage(){
   document.documentElement.lang=language;
   document.title=t('KM003C PD Interrogator — QR Import','KM003C PD Interrogator — QR取込');
   $('language').value=language;
+  $('language').setAttribute('aria-label',t('Language','言語'));
   $('pages').placeholder=t('https://…/#KPD1:… or KPD1:…','https://…/#KPD1:… または KPD1:…');
   for(const [node,en,ja] of staticText)node.textContent=t(en,ja);
   showCurrent();report(lastError);
 }
-function report(error){lastError=error;$('error').textContent=t(error?.message,error?.ja)||error?.message||String(error||'');}
+function report(error){
+  lastError=error;
+  let message=t(error?.message,error?.ja)||String(error||'');
+  if(error?.qrFileName!==undefined)message=message.replace('{file}',()=>error.qrFileName);
+  $('error').textContent=message;
+}
 function addPages(texts){
   try{
     transfers.add(texts);sample=null;$('sample').value='';showCurrent();report('');return true;
@@ -37,7 +45,7 @@ function addPages(texts){
 function showCurrent(){
   const result=transfers.current();
   const count=result.total?`${result.received} / ${result.total}`:'0';
-  $('counter').textContent=t(`${count} ${result.total===1?'page':'pages'}`,`${count} 枚`);
+  $('counter').textContent=`${count} ${t(result.total===1?'page':'pages','枚')}`;
   $('progress').max=result.total||1;$('progress').value=result.received;
   $('progressText').firstElementChild.textContent=result.snapshot?t('Import complete','すべて読み込みました'):
     result.total?t('Scan the remaining pages','続きのQRを読み込んでください'):t('Ready to import','読込待ち');
@@ -50,7 +58,7 @@ function showCurrent(){
   const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=t('Choose a saved measurement','保存済みの測定を選ぶ');$('history').append(placeholder);
   for(const item of list){const option=document.createElement('option');option.value=item.key;const title=item.origin?label(measurementNames,item.origin):'';
     const pages=`${item.received}/${item.total}`;
-    option.textContent=[title,item.id,t(`${pages} ${item.total===1?'page':'pages'}`,`${pages} 枚`),item.received===item.total?t('Complete','完了'):''].filter(Boolean).join(' · ');
+    option.textContent=[title,item.id,`${pages} ${t(item.total===1?'page':'pages','枚')}`,item.received===item.total?t('Complete','完了'):''].filter(Boolean).join(' · ');
     $('history').append(option);
   }
   $('history').value=sample?'':transfers.state.active||'';
@@ -60,8 +68,8 @@ function showCurrent(){
 }
 const hexCode=(value,width=2)=>`0x${value.toString(16).toUpperCase().padStart(width,'0')}`;
 const onOff=value=>value?t('Yes','あり'):t('No','なし');
-const reservedCode=code=>t(`Reserved (${code})`,`予約値（${code}）`);
-const codeLabel=(labels,code)=>labels[code]??t(`Reserved or unknown (${code})`,`予約・未知（${code}）`);
+const reservedCode=code=>t('Reserved ({code})','予約値（{code}）').replace('{code}',code);
+const codeLabel=(labels,code)=>labels[code]??t('Reserved or unknown ({code})','予約・未知（{code}）').replace('{code}',code);
 
 function formatPDOs(name, rows){
   const spr=snapshot.fields.spr_pdos.decoded||[];
@@ -78,7 +86,7 @@ function formatPDOs(name, rows){
     if(p.capabilities){
       const c=p.capabilities;
       const flags=[[t('Dual-role power','電源ロール切替'),c.dual_role_power],
-        ['Unconstrained Power',c.unconstrained_power],[t('USB communications','USB通信'),c.usb_communications_capable],
+        [t('Unconstrained Power','Unconstrained Power'),c.unconstrained_power],[t('USB communications','USB通信'),c.usb_communications_capable],
         [t('Dual-role data','データロール切替'),c.dual_role_data]];
       lines.push(...flags.map(([label,value])=>`${label} ${onOff(value)}`));
       const suspend=c.usb_communications_capable?t('valid after a contract','契約後に有効'):t('undefined without USB communications','USB通信なしのため未定義');
@@ -124,18 +132,18 @@ function formatStatus(d){
     `${t('PPS operating mode bit','PPS動作モードビット')} ${Number(d.events.pps_current_limit)} ${t('(PPS only. 1 = current limit, 0 = constant voltage)','（PPS動作時のみ有効。1 は電流制限、0 は定電圧）')}`];
   const state=d.power_state_change;
   if(state){
-    const states=[t('Unsupported','非対応'),'S0','Modern Standby','S3','S4','S5','G3'];
+    const states=[t('Unsupported','非対応'),'S0',t('Modern Standby','Modern Standby'),'S3','S4','S5','G3'];
     detail.push(`${t('Power state','電源状態')} ${states[state.state_code]??reservedCode(state.state_code)}`);
-    const indicators=t(['Off','On','Blinking','Breathing'],['消灯','点灯','点滅','明滅']);
+    const indicators=[t('Off','消灯'),t('On','点灯'),t('Blinking','点滅'),t('Breathing','明滅')];
     let indicator=indicators[state.indicator_code]??reservedCode(state.indicator_code);
     if(state.indicator_code<indicators.length && (state.state_code===0 || state.state_code>=states.length)){
-      indicator=t(`Code ${state.indicator_code} (state unknown)`,`コード ${state.indicator_code}（状態を判定できません）`);
+      indicator=t('Code {code} (state unknown)','コード {code}（状態を判定できません）').replace('{code}',state.indicator_code);
     }
     detail.push(`${t('LED indicator','LED指示')} ${indicator}`);
   }else detail.push(t('Power state byte absent','電源状態のバイトなし'));
   for(const [en,ja,value] of [['Input','入力',input],['Battery','バッテリー',d.present_battery_input],['Event','イベント',d.events],
     ['Temperature status','温度状態',d.temperature_status],['Power limit','電力制限',d.power_status],['Power state','電源状態',state]]){
-    if(value?.reserved)detail.push(`${t(`${en} reserved bits`,`${ja}の予約ビット`)} ${hexCode(value.reserved)}`);
+    if(value?.reserved)detail.push(`${t('{field} reserved bits','{field}の予約ビット').replace('{field}',t(en,ja))} ${hexCode(value.reserved)}`);
   }
   if(d.trailing_hex)detail.push(`${t('Uninterpreted trailing bytes','未解釈の末尾')} 0x${d.trailing_hex}`);
   return {text:[`${t('Input','入力')} ${inputs.join(separator)||noFlags()}`,`${t('Temperature status','温度状態')} ${thermal}`,
@@ -156,8 +164,8 @@ function formatIdentity(d){
   const vdm=id.vdm;
   const detail=[`Discover Identity ACK / SVID 0x${vdm.svid}`,`SVDM ${vdm.version??`${t('Unknown','未知')} (${vdm.major_code}, ${vdm.minor_code})`}`,
     `XID 0x${id.xid}`,`${t('Product revision (BCD)','製品リビジョン（BCD）')} 0x${id.bcd_device}${/^[0-9]{4}$/.test(id.bcd_device)?'':t(' (uninterpreted)','（未解釈）')}`,
-    `UFP ${ufp} / DFP ${dfp}`,`USB Host ${onOff(id.usb_host_capable)} / USB Device ${onOff(id.usb_device_capable)}`,
-    `Modal Operation ${onOff(id.modal_operation)}`];
+    `UFP ${ufp} / DFP ${dfp}`,`${t('USB Host','USB Host')} ${onOff(id.usb_host_capable)} / ${t('USB Device','USB Device')} ${onOff(id.usb_device_capable)}`,
+    `${t('Modal Operation','Modal Operation')} ${onOff(id.modal_operation)}`];
   if(id.connector_type_code!==null)detail.push(`${t('Connector','端子')} ${codeLabel([null,null,t('USB Type-C receptacle','USB Type-C レセプタクル'),t('USB Type-C plug','USB Type-C プラグ')],id.connector_type_code)}`);
   if(id.id_header_reserved && id.id_header_reserved!=='00000000')detail.push(`${t('ID Header reserved bits','IDヘッダー予約ビット')} 0x${id.id_header_reserved}`);
   detail.push(formatVDOs(d.vdos.slice(0,4),[t('VDM Header','VDMヘッダー'),t('ID Header','IDヘッダー'),'Cert Stat',t('Product VDO','製品VDO')]));
@@ -165,7 +173,7 @@ function formatIdentity(d){
   for(const v of id.product_type_vdos){
     const label={ufp:'UFP VDO',dfp:'DFP VDO',pad:t('Pad VDO','パッドVDO'),unknown:t('Uninterpreted VDO','未解釈VDO')}[v.kind];
     detail.push(`${v.index}. ${label} 0x${v.raw}`);
-    if(v.version_code!==undefined)detail.push(`${t('VDO version','VDO版')} ${v.version??t(`Uninterpreted (code ${v.version_code})`,`未解釈（コード ${v.version_code}）`)}`);
+    if(v.version_code!==undefined)detail.push(`${t('VDO version','VDO版')} ${v.version??t('Uninterpreted (code {code})','未解釈（コード {code}）').replace('{code}',v.version_code)}`);
     if(v.host_capability_code!==undefined)detail.push(`${t('Host capabilities','ホスト能力')} ${setBits(v.host_capability_code,['USB 2.0','USB 3.2','USB4'])} (${hexCode(v.host_capability_code)})`,
       `${t('Port number','ポート番号')} ${v.port_number}`);
     if(v.device_capability_code!==undefined)detail.push(`${t('Device capabilities','デバイス能力')} ${setBits(v.device_capability_code,['USB 2.0',t('USB 2.0 Billboard only','USB 2.0 Billboard専用'),'USB 3.2','USB4'])} (${hexCode(v.device_capability_code)})`,
@@ -190,7 +198,7 @@ function formatCableDetails(d){
   const latencies=[null,t('Below 10 ns','10 ns未満'),'10–20 ns','20–30 ns','30–40 ns','40–50 ns','50–60 ns','60–70 ns'];
   if(!legacy && !passive && c.vdo_version_code===3)latencies.push('1000 ns','2000 ns','3000 ns');
   else if(legacy || passive)latencies.push(t('Above 70 ns','70 ns超'));
-  const terminations=passive?t(['Not required','Required'],['不要','必要']):[null,null,t('One active end, VCONN required','片端アクティブ・VCONN必要'),t('Two active ends, VCONN required','両端アクティブ・VCONN必要')];
+  const terminations=passive?[t('Not required','不要'),t('Required','必要')]:[null,null,t('One active end, VCONN required','片端アクティブ・VCONN必要'),t('Two active ends, VCONN required','両端アクティブ・VCONN必要')];
   const layout=legacy?'PD 2.0':c.layout==='pd3_assumed'?t('PD 3.x (assumed)','PD 3.x（推定）'):'PD 3.x';
   const detail=[`${t('VDO layout','VDOレイアウト')} ${layout}`,
     `${t('HW version','HW版')} ${hexCode(c.hw_version,1)} / ${t('FW version','FW版')} ${hexCode(c.fw_version,1)}`,
@@ -214,11 +222,12 @@ function render(){
   const cable=snapshot.origin==='km003c_cable';
   const pps=snapshot.origin==='km003c_pps';
   const badges=[label(measurementNames,snapshot.origin),`ID ${snapshot.measurement_id}`];
-  if(sample && snapshot.origin!=='demo')badges.unshift('DEMO');
+  if(sample && snapshot.origin!=='demo')badges.unshift(label(measurementNames,'demo'));
   for(const text of badges){const badge=document.createElement('span');badge.className='badge';badge.textContent=text;$('badges').append(badge);}
   const warning=sample || snapshot.origin==='demo'?t('This demo uses synthetic data.','デモ用の架空データです。実際の測定結果ではありません。'):
-    ['failed','interrupted','unknown'].includes(snapshot.capture_status)?t(`Capture ${snapshot.capture_status}. Some information may be missing.`,
-      `取得状態 ${label({failed:['Failed','失敗'],interrupted:['Interrupted','中断'],unknown:statuses.unknown},snapshot.capture_status)}。一部の情報が取得できていない可能性があります。`):'';
+    ['failed','interrupted','unknown'].includes(snapshot.capture_status)?t('Capture {status}. Some information may be missing.',
+      '取得状態 {status}。一部の情報が取得できていない可能性があります。').replace('{status}',
+        label({failed:['Failed','失敗'],interrupted:['Interrupted','中断'],unknown:statuses.unknown},snapshot.capture_status).toLowerCase()):'';
   $('notice').textContent=warning;$('notice').classList.toggle('hidden',!warning);
   for(const [name,field]of Object.entries(snapshot.fields)){
     if((cable && name!=='cable_identity') || (pps && name!=='pps_status'))continue;
@@ -232,7 +241,7 @@ function render(){
     if(d){
       if(isPDO)({text,detail}=formatPDOs(name,d));
       else if(name==='revision'){
-        text=`Rev ${d.pd_revision} / Spec Ver ${d.pd_spec_version}`;
+        text=`${t('Rev','Rev')} ${d.pd_revision} / ${t('Spec Ver','Spec Ver')} ${d.pd_spec_version}`;
         if(d.reserved)detail=`${t('Reserved bits','予約ビット')} ${hexCode(d.reserved,4)}`;
       }
       else if(name==='source_info'){
@@ -262,7 +271,8 @@ function render(){
         if(d.svids)text=`${t('Identity unavailable','Identity未取得')}\nSVID ${d.svids.map(id=>`0x${id}`).join(' / ')}`;
         else{
           const count=d.vdos.length;
-          text=d.cable?KPD.formatCable(d.cable,t):t(`${count} ${count===1?'VDO':'VDOs'} saved (cable specifications unknown)`,`${count} VDOを保存（ケーブルの仕様は不明）`);
+          text=d.cable?KPD.formatCable(d.cable,t):t(count===1?'{count} VDO saved (cable specifications unknown)':'{count} VDOs saved (cable specifications unknown)',
+            '{count} VDOを保存（ケーブルの仕様は不明）').replace('{count}',count);
           detail=formatCableDetails(d);
         }
       }
@@ -291,7 +301,10 @@ $('add').onclick=()=>{addPages($('pages').value.split(/\r?\n/));};
 $('reset').onclick=()=>{transfers.clear();$('pages').value='';showCurrent();report('');stopCamera();};
 $('history').onchange=()=>{if(!$('history').value)return;try{transfers.select($('history').value);sample=null;$('sample').value='';showCurrent();report('');}catch(error){report(error);}};
 $('language').onchange=()=>{
-  language=$('language').value==='ja'?'ja':'en';
+  language=$('language').value;
+  const url=new URL(window.location.href);
+  url.searchParams.set('lang',language);
+  window.history.replaceState(null,'',url);
   try{browserStorage?.setItem(languageKey,language);}catch{/* Still switch for this page. */}
   applyLanguage();
 };
@@ -308,7 +321,7 @@ $('files').onchange=async event=>{
       if(file.size>20*1024*1024)throw localError('Choose a file no larger than 20 MB.','ファイルは20 MB以下にしてください');
       if(file.type.startsWith('image/')){
         const url=URL.createObjectURL(file),image=new Image();
-        try{image.src=url;await image.decode();const scale=Math.min(1,2048/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);const context=canvas.getContext('2d',{willReadFrequently:true});context.fillStyle='white';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);const data=context.getImageData(0,0,canvas.width,canvas.height);const code=jsQR(data.data,data.width,data.height);if(!code)throw localError(`No QR code found in ${file.name}`,`${file.name}: QRを見つけられませんでした`);addPages([code.data]);}
+        try{image.src=url;await image.decode();const scale=Math.min(1,2048/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);const context=canvas.getContext('2d',{willReadFrequently:true});context.fillStyle='white';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);const data=context.getImageData(0,0,canvas.width,canvas.height);const code=jsQR(data.data,data.width,data.height);if(!code)throw Object.assign(localError('No QR code found in {file}','{file}: QRを見つけられませんでした'),{qrFileName:file.name});addPages([code.data]);}
         finally{URL.revokeObjectURL(url);}
       }else{if(file.size>10000)throw localError('The QR text file is too large.','QRテキストファイルが大きすぎます');addPages((await file.text()).split(/\r?\n/));}
     }
@@ -325,7 +338,15 @@ $('camera').onclick=async()=>{
       if(video.readyState>=2 && now-last>200){last=now;canvas.width=video.videoWidth;canvas.height=video.videoHeight;const context=canvas.getContext('2d',{willReadFrequently:true});context.drawImage(video,0,0);const data=context.getImageData(0,0,canvas.width,canvas.height),code=jsQR(data.data,data.width,data.height);if(code&&code.data!==previous){previous=code.data;addPages([code.data]);}}
       scanFrame=requestAnimationFrame(scan);
     }scanFrame=requestAnimationFrame(scan);
-  }catch(error){stopCamera();report(error);}
+  }catch(error){
+    stopCamera();
+    const cameraErrors={
+      NotAllowedError:['Camera access was denied. Allow camera access or choose a QR image.','カメラの使用が許可されていません。使用を許可するか、QR画像を選んでください。'],
+      NotFoundError:['No camera was found. Choose a QR image or paste the QR text.','カメラが見つかりません。QR画像を選ぶか、QRテキストを貼り付けてください。'],
+      NotReadableError:['The camera could not start. Close other apps using it and try again.','カメラを起動できません。他のアプリでの使用を終了してから再度お試しください。'],
+    };
+    report(cameraErrors[error.name]?localError(...cameraErrors[error.name]):error);
+  }
 };
 $('stopCamera').onclick=stopCamera;window.addEventListener('pagehide',stopCamera);
 function serializeResult(){
@@ -340,10 +361,12 @@ $('share').onclick=async()=>{if(!snapshot)return;try{const file=resultFile();if(
 function consumeFragment(){
   if(!window.location.hash)return;
   try{
-    const text=decodeURIComponent(window.location.hash.slice(1));
+    let text;
+    try{text=decodeURIComponent(window.location.hash.slice(1));}
+    catch{throw localError('The QR data in the URL is malformed.','取込URLのデータが壊れています');}
     if(addPages([text])){
       // Persist before clearing the fragment. No measurement is put in requests.
-      if(transfers.persisted)history.replaceState(null,'',location.pathname+location.search);
+      if(transfers.persisted)window.history.replaceState(null,'',window.location.pathname+window.location.search);
       if(snapshot)$('result').scrollIntoView({block:'start'});
     }
   }catch(error){report(error);}
