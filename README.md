@@ -1,5 +1,7 @@
 # KM003C PD Interrogator
 
+> From [PD240 Lab](https://pd240lab.com) — decoded results open in the [PD Interpreter](https://pd240lab.com/pd-interpreter/).
+
 English · [日本語](README.ja.md)
 
 Capture USB Power Delivery data from a ChargerLAB POWER-Z KM003C, then scan the meter's QR codes with your phone. Explore SPR/EPR PDOs, PPS status, source identification and cable e-marker data. Save or share the original bytes and decoded results as JSON.
